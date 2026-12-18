@@ -1,0 +1,12 @@
+.git
+.gitignore
+.env
+.env.*
+conf/.htpasswd
+conf/.htpasswd.*
+data/logs
+out
+var
+tests
+docs
+README.md

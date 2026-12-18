@@ -1,0 +1,24 @@
+name: Logops verification
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check shell syntax and metrics
+        run: |
+          for script in ./*.sh tools/*.sh tests/*.sh; do
+            bash -n "$script"
+          done
+          bash tests/test_analyze.sh
+      - name: Verify deployment, monitoring and persistence
+        run: bash tests/test_deploy.sh

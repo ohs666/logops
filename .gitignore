@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+conf/.htpasswd
+conf/.htpasswd.*
+data/logs/*
+!data/logs/.gitkeep
+out/*
+!out/.gitkeep
+var/
+*.swp
+*.tmp
+.DS_Store
