@@ -11,6 +11,7 @@ RUN addgroup -S -g "${CONTAINER_GID}" logops \
 
 COPY conf/nginx.conf /etc/nginx/nginx.conf
 
+# 使用构建阶段创建的 logops 用户运行 Nginx。
 USER logops
 EXPOSE 8080
 ENTRYPOINT ["nginx"]
