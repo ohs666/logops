@@ -48,6 +48,7 @@ fi
 mkdir -p data/logs out conf var
 
 GENERATED_PASSWORD=0
+# 首次初始化时生成配置，重复执行时保留已有配置。
 if [[ ! -f .env ]]; then
     umask 077
     WEB_PASSWORD_VALUE="$(openssl rand -hex 16)"
