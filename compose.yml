@@ -11,6 +11,7 @@ services:
     init: true
     ports:
       - "${WEB_PORT:-8080}:8080"
+    # 将宿主机上的日志、报表和配置以只读方式挂载到容器。  
     volumes:
       - ./data/logs:/var/log/nginx/input:ro
       - ./out:/usr/share/nginx/html:ro
