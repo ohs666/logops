@@ -86,6 +86,8 @@ if [[ "$TOTAL_REQUESTS" == 0 ]]; then
     exit 1
 fi
 
+
+#对规范化日志中的客户端IP 去重，统计独立IP数量。
 UNIQUE_IPS="$(awk -F '\t' '{print $1}' "$NORMALIZED_FILE" | sort -u | wc -l | tr -d '[:space:]')"
 TOTAL_5XX="$(awk -F '\t' '$2 ~ /^5/ {count++} END {print count+0}' "$NORMALIZED_FILE")"
 
