@@ -41,7 +41,7 @@ MEMORY_LIMIT="${MEM_THRESHOLD:-90}"
 mkdir -p var
 FAILURES=0
 ALERT_FILE="$ROOT_DIR/var/alert.log"
-
+#将异常信息同时输出到终端和告警文件，并标记巡检失败。
 report_failure() {
     local message="$1"
     printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$message" | tee -a "$ALERT_FILE" >&2
