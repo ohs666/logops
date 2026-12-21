@@ -20,5 +20,6 @@ jobs:
             bash -n "$script"
           done
           bash tests/test_analyze.sh
+          bash tests/test_deploy_ports.sh
       - name: Verify deployment, monitoring and persistence
         run: bash tests/test_deploy.sh

@@ -110,10 +110,11 @@ TOTAL_5XX="$(awk -F '\t' '$2 ~ /^5/ {count++} END {print count+0}' "$NORMALIZED_
 awk -F '\t' '{print $3}' "$NORMALIZED_FILE" | sort | uniq -c | sort -nr > "$TEMP_DIR/top_urls.txt"
 awk -F '\t' '{print $2}' "$NORMALIZED_FILE" | sort | uniq -c | awk '{print $2 "\t" $1}' | sort -n -k1,1 > "$TEMP_DIR/statuses.tsv"
 awk -F '\t' '$2 ~ /^5/ {print $2 "\t" $3}' "$NORMALIZED_FILE" | sort | uniq -c | sort -nr > "$TEMP_DIR/errors.txt"
+# 第一列为 YYYY-MM-DDTHH 排序键，三个报告统一使用按时间升序的结果。
 awk -F '\t' '
     { counts[$4]++; labels[$4] = $5 }
     END { for (hour in counts) printf "%s\t%d %s\n", hour, counts[hour], labels[hour] }
-' "$NORMALIZED_FILE" | sort | cut -f2- > "$TEMP_DIR/hours.txt"
+' "$NORMALIZED_FILE" | sort -t $'\t' -k1,1 | cut -f2- > "$TEMP_DIR/hours.txt"
 
 GENERATED_AT="$(date -d "@$run_time" '+%Y-%m-%d %H:%M:%S %Z')"
 LOG_LABEL="${LOG_FILE#"$ROOT_DIR"/}"

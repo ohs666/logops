@@ -33,7 +33,7 @@ while (($# > 0)); do
     shift
 done
 
-for required_command in bash awk sed grep sort curl openssl docker flock gzip sha256sum; do
+for required_command in bash awk sed grep sort curl openssl docker flock gzip sha256sum ss; do
     if ! command -v "$required_command" >/dev/null 2>&1; then
         printf '缺少依赖：%s\n' "$required_command" >&2
         exit 1

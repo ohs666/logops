@@ -20,6 +20,7 @@ source .env
 original_cron="$(mktemp)"
 had_cron=0
 if crontab -l > "$original_cron" 2>/dev/null; then had_cron=1; fi
+port_blocker=''
 
 cleanup() {
     local result="$?"
@@ -27,6 +28,7 @@ cleanup() {
         docker compose ps -a >&2 || true
         docker compose logs --tail 50 web >&2 || true
     fi
+    if [[ -n "$port_blocker" ]]; then docker rm -f "$port_blocker" >/dev/null || true; fi
     docker compose down -v
     if ((had_cron)); then crontab "$original_cron"; else crontab -r 2>/dev/null || true; fi
     rm -f -- "$original_cron"
@@ -34,6 +36,16 @@ cleanup() {
 trap cleanup EXIT
 
 make build
+# 独立容器占用端口时，在构建前退出，并保留该占用容器。
+port_blocker="$(docker run -d -p "$WEB_PORT:80" nginx:1.28-alpine)"
+port_code=0
+./deploy.sh > var/test-port-conflict.log 2>&1 || port_code=$?
+[[ "$port_code" == 1 ]]
+grep -q "宿主机 TCP 端口 $WEB_PORT 已被占用" var/test-port-conflict.log
+if grep -q '\[1/4\]' var/test-port-conflict.log; then exit 1; fi
+[[ "$(docker inspect --format '{{.State.Running}}' "$port_blocker")" == true ]]
+docker rm -f "$port_blocker" >/dev/null
+port_blocker=''
 make up
 [[ "$(curl -fsS "http://127.0.0.1:$WEB_PORT/healthz")" == healthy ]]
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WEB_PORT/")" == 401 ]]
@@ -74,6 +86,7 @@ rollback_code=0
 mv var/test-access.log data/logs/access.log
 [[ "$rollback_code" == 1 ]]
 grep -q '已恢复部署前的镜像和 web 服务' var/test-rollback.log
+grep -q '当前由本项目 Web 服务使用' var/test-rollback.log
 [[ "$previous_image" == "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q web)")" ]]
 docker compose up -d --no-build --wait --wait-timeout 60 web
 

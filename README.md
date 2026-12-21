@@ -4,7 +4,7 @@ Logops 使用 Bash 分析 Nginx combined 格式访问日志，生成 Markdown �
 
 ## 快速开始
 
-在已安装 Git、Docker Engine、Compose v2、curl、OpenSSL、util-linux、Make 和 cron 的 Linux 主机执行以下三条命令。
+在已安装 Git、Docker Engine、Compose v2、curl、OpenSSL、util-linux、iproute2、Make 和 cron 的 Linux 主机执行以下三条命令。
 
 ```bash
 git clone https://github.com/ohs666/logops.git && cd logops
@@ -34,7 +34,7 @@ git clone https://github.com/ohs666/logops.git && cd logops
 
 ```bash
 sudo apt update
-sudo apt install -y git docker.io docker-compose-v2 curl openssl cron make util-linux
+sudo apt install -y git docker.io docker-compose-v2 curl openssl cron make util-linux iproute2
 sudo systemctl enable --now docker
 sudo systemctl enable --now cron
 sudo usermod -aG docker "$USER"
@@ -72,6 +72,8 @@ curl -u "$WEB_USER:$WEB_PASSWORD" "http://127.0.0.1:$WEB_PORT/"
 ```
 
 健康检查地址 `/healthz` 不需要登录，报告页面、Markdown 和 CSV 均需要登录。
+
+部署前会检查 `.env` 中 `WEB_PORT` 对应的宿主机 TCP 端口。当前项目的 Web 容器占用该端口时可正常重建，发现其他容器或宿主机程序占用时会输出占用信息并退出。确认占用者后，可停止对应旧部署，或修改 `.env` 的 `WEB_PORT` 后重试。
 
 ## 日志分析
 
