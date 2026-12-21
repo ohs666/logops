@@ -22,6 +22,7 @@ docker info --format '{{.ServerVersion}}'
 systemctl is-active cron
 timeout 15 git ls-remote https://github.com/ohs666/logops.git HEAD
 docker image ls nginx:1.28-alpine
+docker image ls postgres:16-alpine
 ```
 
 `whoami` 应为 `ecs-user`，cron 应为 `active`，`git ls-remote` 应输出提交哈希，镜像列表应有 `nginx:1.28-alpine`。若镜像尚未缓存，在课前执行以下命令。
@@ -29,6 +30,8 @@ docker image ls nginx:1.28-alpine
 ```bash
 docker pull docker.m.daocloud.io/library/nginx:1.28-alpine
 docker tag docker.m.daocloud.io/library/nginx:1.28-alpine nginx:1.28-alpine
+docker pull docker.m.daocloud.io/library/postgres:16-alpine
+docker tag docker.m.daocloud.io/library/postgres:16-alpine postgres:16-alpine
 ```
 
 服务器直连 GitHub 曾出现超时。课前可从本机完整仓库生成 Git bundle 并上传，作为离线克隆来源。它包含 main 分支及其提交历史。在 Windows PowerShell 执行以下命令。
@@ -178,7 +181,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 
 - `deploy.sh` 完成构建、启动、等待健康、生成报告四个阶段。
 - `docker compose ps` 显示 `healthy`，端口映射为宿主机 8080 到容器 8080。
-- 镜像小于课程要求的 300 MB。
+- 多阶段 Web 镜像小于 100 MB，满足课程基础镜像体积要求与选做目标。
 - `whoami` 输出 `logops`，证明服务使用非 root 用户。
 - 健康接口输出 `healthy`。
 
@@ -242,7 +245,7 @@ Mounts 应包括下列绑定挂载，左侧源目录位于本次演示的云服�
 ./cron.sh show
 ```
 
-应看到每 5 分钟运行 `check.sh`，每天 01:10 运行 `analyze.sh`，输出重定向到本项目的 `var/cron.log`。cron 使用服务器时区。巡检任务发现异常时，还会写入 `var/alert.log`。
+应看到四项任务，每 5 分钟运行巡检与归档，每天 01:10 生成报告并入库，01:30 全量备份数据库。输出重定向到本项目的 `var/cron.log`。cron 使用服务器时区。巡检任务发现异常时，还会写入 `var/alert.log`。
 
 三个设计取舍可以结合演示说明。
 
@@ -251,6 +254,8 @@ Mounts 应包括下列绑定挂载，左侧源目录位于本次演示的云服�
 3. 磁盘 80%、内存 90% 采用任务书给定的默认阈值，可在 `.env` 调整。内存使用率根据 `free` 的 available 字段计算。
 
 本次演示结束后，定时任务会继续针对新演示目录运行。需要移除时，在该目录执行 `./cron.sh remove`。
+
+四项新增选做功能的展示命令、镜像体积实测表和恢复核验步骤见[选做功能操作说明](optional-features.md)。
 
 ## 教师抽查时可直接使用的命令
 
@@ -293,13 +298,13 @@ sed -n '1,160p' check.sh
 | `set -Eeuo pipefail` 有什么作用 | 启用 ERR trap 继承、错误退出、未定义变量检查和管道失败检测。条件判断中会对预期的非零状态作显式处理。 |
 | grep 没有匹配时会怎样 | 返回 1。使用 `set -e` 时需区分预期无匹配与执行失败，用 if 或适当的状态处理控制流程。 |
 | 日志是 `.gz` 怎么处理 | 当前分析器读取普通日志。可先用 `gzip -dc` 解压到临时文件，再用 `--log` 传入。 |
-| 为什么使用 nginx:1.28-alpine | 静态报告适合由 Nginx 提供访问，Alpine 变体体积较小。镜像构建创建 logops 用户并用 USER 指令指定。 |
-| 为什么健康检查使用 wget | 当前基础镜像提供 wget，可直接请求 `/healthz`。检查用于确认 Nginx 的 HTTP 响应。 |
+| 为什么使用 nginx:1.28-alpine | 准备阶段从该镜像收集 Nginx、动态库和配置，最终 scratch 阶段仅复制运行文件。构建创建 logops 用户并用 USER 指令指定。 |
+| 为什么健康检查使用 wget | 最终镜像包含 BusyBox 的 wget，可以请求 `/healthz`。检查用于确认 Nginx 的 HTTP 响应。 |
 | 为什么健康检查成功后页面还要验证 | `/healthz` 返回健康响应，报表还依赖文件生成、挂载和认证。部署脚本另外用认证请求验证首页。 |
 | 8080 怎么映射 | `.env` 的 WEB_PORT 决定宿主机端口，当前值为 8080，转发到容器 Nginx 的 8080。 |
 | 容器停止后会不会自动恢复 | `unless-stopped` 支持进程异常退出等情况下恢复。手工 stop 会保持停止状态，本次通过 compose up 恢复。 |
 | down 和 down -v 的区别 | down 移除 Compose 容器及网络，-v 还请求移除声明的命名卷和附属匿名卷。本项目数据使用绑定挂载，两者都不会移除这些宿主机目录。 |
-| depends_on 能保证数据库可用吗 | 默认依赖只控制启动顺序。需要等待就绪时应结合 healthcheck 和 service_healthy，应用也应具备连接重试。当前项目采用一个 Web 服务。 |
+| 如何保证数据库可用 | deploy.sh 先执行 docker compose up --wait db，等待数据库 healthcheck 通过后初始化表并启动 Web，生成分析结果后执行入库。check.sh 同时检查两项服务。 |
 | cron 为什么使用绝对路径 | cron 的工作目录和 PATH 与交互终端不同。安装脚本写入绝对项目路径并指定 PATH，输出到 var/cron.log。 |
 | 遇到过什么真实问题 | Docker Hub 连接超时，通过可访问的镜像站缓存 Nginx 基础镜像后构建。另一次报表认证返回 401，按当前 .env 刷新认证文件并重启后验证通过。 |
 | 某个模块是谁完成的 | 按实际姓名、学号分工表回答，并打开真实 Git 记录和对应脚本说明实现。 |

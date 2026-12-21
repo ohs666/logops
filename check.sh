@@ -71,6 +71,15 @@ if ((MEMORY_USAGE > MEMORY_LIMIT)); then
     report_failure "内存使用率 ${MEMORY_USAGE}% 超过阈值 ${MEMORY_LIMIT}%"
 fi
 
+DB_CONTAINER="$(docker compose ps -a -q db)"
+if [[ -z "$DB_CONTAINER" ]]; then
+    report_failure 'db 容器未创建或未运行'
+elif [[ "$(docker inspect --format '{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' "$DB_CONTAINER")" != running/healthy ]]; then
+    report_failure 'db 容器未达到 running/healthy 状态'
+else
+    printf 'db 容器运行正常，健康状态 healthy。\n'
+fi
+
 CONTAINER_ID="$(docker compose ps -a -q web)"
 if [[ -z "$CONTAINER_ID" ]]; then
     report_failure 'web 容器未创建或未运行'

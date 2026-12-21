@@ -1,10 +1,10 @@
 # Logops 访问日志分析服务
 
-Logops 使用 Bash 分析 Nginx combined 格式访问日志，生成 Markdown 报告、CSV 汇总和网页，并用 Docker Compose 部署 Nginx。默认通过云服务器的 8080 端口访问，页面要求输入初始化时生成的用户名和口令。
+Logops 使用 Bash 分析 Nginx combined 格式访问日志，生成 Markdown 报告、CSV 汇总和网页，用 Docker Compose 部署 Nginx 与 PostgreSQL。分析历史保存在数据库中，支持七天归档、全量备份与恢复核验。默认通过云服务器的 8080 端口访问，页面要求输入初始化时生成的用户名和口令。
 
 ## 快速开始
 
-在已安装 Git、Docker Engine、Compose v2、curl、OpenSSL 和 cron 的 Linux 主机执行以下三条命令。
+在已安装 Git、Docker Engine、Compose v2、curl、OpenSSL、util-linux、Make 和 cron 的 Linux 主机执行以下三条命令。
 
 ```bash
 git clone https://github.com/ohs666/logops.git && cd logops
@@ -18,9 +18,12 @@ git clone https://github.com/ohs666/logops.git && cd logops
 
 - `init.sh` 检查依赖、生成 `.env`、创建演示日志和 Nginx 登录文件，重复运行时保留已有环境文件与日志。
 - `analyze.sh` 统计请求总量、独立 IP、TOP 页面、状态码、5xx 路径和按小时请求量。
-- `deploy.sh` 构建 Nginx 镜像、启动服务、等待健康检查并生成报告。
+- `deploy.sh` 构建多阶段 Nginx 镜像、启动 Web 和数据库、等待健康检查、生成报告并保存分析历史。
 - `check.sh` 检查磁盘、内存、容器健康状态和宿主机端口，异常写入 `var/alert.log` 并返回退出码 1。
-- `cron.sh` 安装、查看和移除定时巡检与报告任务。
+- `cron.sh` 安装、查看和移除巡检、归档、日报入库与数据库备份任务。
+- `archive.sh` 按服务器自然日采集 Web 和数据库容器日志，报告与日志归档保留当天及之前六天。
+- `database.sh` 管理分析历史、全量备份、事务恢复和数据核验，恢复演练结果写入 `var/restore-*.log`。
+- `Makefile` 提供 `build`、`up`、`check`、`report` 以及备份恢复等操作入口。
 - Nginx 使用非 root 用户监听容器内 8080 端口，宿主机端口由 `.env` 配置，默认是 8080。
 
 ## 云服务器准备
@@ -31,7 +34,7 @@ git clone https://github.com/ohs666/logops.git && cd logops
 
 ```bash
 sudo apt update
-sudo apt install -y git docker.io docker-compose-v2 curl openssl cron
+sudo apt install -y git docker.io docker-compose-v2 curl openssl cron make util-linux
 sudo systemctl enable --now docker
 sudo systemctl enable --now cron
 sudo usermod -aG docker "$USER"
@@ -39,7 +42,7 @@ sudo usermod -aG docker "$USER"
 
 执行 `usermod` 后重新建立 SSH 会话，使 Docker 用户组权限生效。当前仓库为公开仓库，使用“快速开始”中的 HTTPS 地址克隆。
 
-若 Ubuntu 软件源找不到 `docker-compose-v2`，按 [Docker 官方 Ubuntu 安装说明](https://docs.docker.com/engine/install/ubuntu/)安装 Docker Engine 和 Compose 插件。上台前在演示服务器运行一次 `./deploy.sh`，缓存 Nginx 基础镜像，然后确认版本与权限。
+若 Ubuntu 软件源找不到 `docker-compose-v2`，按 Docker 官方 Ubuntu 安装说明安装 Docker Engine 和 Compose 插件。上台前在演示服务器运行一次 `./deploy.sh`，缓存 Nginx 基础镜像与 PostgreSQL 镜像，然后确认版本与权限。[Docker 安装说明](https://docs.docker.com/engine/install/ubuntu/)
 
 ```bash
 docker --version
@@ -89,7 +92,7 @@ curl -u "$WEB_USER:$WEB_PASSWORD" "http://127.0.0.1:$WEB_PORT/"
 ./check.sh
 ```
 
-安装 cron 后，默认每 5 分钟巡检一次，每天 01:10 刷新当前输入日志的报告。时间使用服务器时区，执行日志保存在 `var/cron.log`。
+安装 cron 后，默认每 5 分钟巡检并采集容器日志，每天 01:10 生成报告并入库，01:30 全量备份数据库。时间使用服务器时区，执行日志保存在 `var/cron.log`。
 
 ```bash
 ./cron.sh install
@@ -109,7 +112,7 @@ docker compose restart web
 docker compose down
 ```
 
-`docker compose down` 会移除容器和网络。`data/logs`、`out` 与 `.env` 位于仓库目录，删除容器不会删除这些宿主机文件。
+`docker compose down` 会移除容器和网络。输入日志、报告、归档和备份保存在宿主机目录，数据库使用命名卷 `db-data` 持久化。`docker compose down -v` 会同时删除数据库卷。
 
 修改 `.env` 中的 `WEB_PASSWORD` 后，重新生成 Nginx 登录文件并重建服务：
 
@@ -133,23 +136,41 @@ docker compose down
 bash tests/test_analyze.sh
 ```
 
-测试使用 12 行固定样例和 10 万行合成日志。在干净的临时克隆内执行 `bash tests/test_deploy.sh`，可以核对完整部署、告警和数据保留。部署测试会操作该项目的容器及 cron 条目，且需空闲的宿主机 8080 端口。
+测试使用 12 行固定样例、10 万行合成日志和可控制时间的七日归档样例。在干净的临时克隆内执行 `bash tests/test_deploy.sh`，可以核对完整部署、配置升级、告警、数据保留、恢复演练及 Makefile。部署测试会操作该测试项目的容器和数据库卷，临时修改并恢复当前用户的 cron，需空闲的宿主机 8080 端口。
+
+## 选做功能与现场操作
+
+多阶段镜像、七天归档、数据库备份恢复和 Makefile 的操作顺序、核对方法及实测结果见[选做功能操作说明](docs/optional-features.md)。
+
+```bash
+make build
+make up
+make check
+make report
+make restore-test
+```
+
+PostgreSQL 使用 `postgres:16-alpine`，保存分析日期、请求总量、独立 IP、5xx 数量和完整 CSV。数据库口令由初始化脚本生成，保存在 `.env`。`make restore-test` 将全量备份恢复到独立的 `logops_recovery` 数据库，并核对业务记录行数与数据 SHA-256。
 
 ## 目录结构
 
 ```text
 logops/
 ├── analyze.sh
+├── archive.sh
 ├── check.sh
 ├── compose.yml
 ├── conf/nginx.conf
 ├── cron.sh
 ├── data/logs/
 ├── deploy.sh
+├── database.sh
 ├── Dockerfile
 ├── docs/demo.md
+├── docs/optional-features.md
 ├── .env.example
 ├── init.sh
+├── Makefile
 ├── out/
 ├── tests/fixtures/access.log
 ├── tests/test_analyze.sh
@@ -252,12 +273,13 @@ logops/
 | 设计内容 | 采用方案 | 选择依据 |
 | --- | --- | --- |
 | 脚本职责 | 初始化、分析、部署、巡检分别封装，`cron.sh` 统一管理定时任务 | 每个环节可以独立验证，部署脚本按顺序组合调用，定时任务直接复用分析和巡检入口 |
-| 计算与展示 | 宿主机 Bash 完成日志分析，一个 Nginx 容器托管生成文件 | 业务以批量统计和静态报表为主，当前组件能够覆盖从原始日志到网页访问的完整流程 |
-| 镜像与权限 | 使用 `nginx:1.28-alpine`，创建 `logops` 用户并监听容器 8080 | 基础镜像适合静态文件托管，非特权端口支持非 root 运行，构建时的用户配置可直接验收 |
+| 计算与展示 | 宿主机 Bash 完成日志分析，Nginx 托管文件，PostgreSQL 保存历史 | 分析、网页读取和历史存储各有明确入口，完整 CSV 与关键指标一同持久化 |
+| 镜像与权限 | 准备阶段使用 `nginx:1.28-alpine`，最终阶段从 scratch 收集运行文件，以 `logops` 用户监听 8080 | 多阶段复制收集 Nginx、动态库、BusyBox、用户与配置文件，减少最终交付体积 |
 | 配置与数据 | `.env` 集中保存口令、宿主机端口和阈值，日志、报告及配置采用绑定挂载 | 配置可以随环境调整，宿主机目录便于核对数据，容器重建后继续读取原文件 |
 | 健康与巡检 | 容器检查 `/healthz`，宿主机巡检同时检查资源、容器状态和发布端口 | 健康状态便于部署脚本等待服务就绪，巡检补充磁盘、内存和宿主机访问检查 |
 | 阈值与调度 | 磁盘默认 80%、内存默认 90%，每 5 分钟巡检、每天 01:10 更新报告 | 资源阈值采用任务书默认值，调度适合课程演示和日报生成，参数均可在 `.env` 调整 |
-| 运行日志 | 容器日志设置单文件 `10m`、保留 `3` 个文件，巡检与 cron 分别记录输出 | 限制容器日志持续增长，同时保留带时间的告警和定时执行记录供排查 |
+| 运行日志 | Docker 日志设置单文件 `10m`、保留 `3` 个文件，每五分钟按时间窗口采集 Web 和数据库日志 | 运行日志按自然日归档并保留七天，记录采集游标以支持重复执行和失败重试 |
+| 历史与恢复 | PostgreSQL 命名卷保存分析历史，pg_dump 全量备份，pg_restore 单事务恢复 | 恢复演练使用独立数据库，备份文件校验、记录行数及完整业务数据校验均保存到验证记录 |
 
 ### 实际问题与处理
 

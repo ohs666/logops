@@ -13,6 +13,7 @@ usage() {
 
 分析 Nginx combined 格式访问日志，生成 report.md、summary.csv 和 index.html。
 默认日志为 data/logs/access.log，默认显示前 10 个页面，结果写入 out。
+每次运行维护最近 7 个自然日的报告归档，默认 out 同时维护容器日志归档。
 USAGE
 }
 
@@ -47,7 +48,7 @@ while (($# > 0)); do
 done
 
 if [[ ! "$TOP_COUNT" =~ ^([1-9][0-9]?|100)$ ]]; then
-    printf '--top 必须是 1 到 100 之间的整数。\n' >&2
+    printf '%s\n' '--top 必须是 1 到 100 之间的整数。' >&2
     exit 2
 fi
 if [[ "$LOG_FILE" != /* ]]; then
@@ -62,12 +63,23 @@ if [[ ! -r "$LOG_FILE" ]]; then
 fi
 
 mkdir -p "$OUTPUT_DIR"
+OUTPUT_DIR="$(cd -- "$OUTPUT_DIR" && pwd -P)"
 TEMP_DIR="$(mktemp -d "$OUTPUT_DIR/.analyze.XXXXXX")"
-trap 'rm -rf "$TEMP_DIR"' EXIT
+trap 'rm -rf -- "$TEMP_DIR"' EXIT
+exec 9<"$OUTPUT_DIR"
+flock -x -w 60 9 || { echo '另一个报告任务仍在运行。' >&2; exit 1; }
+run_time="$(date +%s)"
+report_day="$(date -d "@$run_time" +%F)"
+history_rc=0
+bash "$ROOT_DIR/tools/m2_history.sh" "$OUTPUT_DIR" "$run_time" || history_rc=$?
 trap 'printf "日志分析失败，见上方错误。\n" >&2' ERR
 NORMALIZED_FILE="$TEMP_DIR/requests.tsv"
 
 awk -F '[[:space:]]+' '
+    BEGIN {
+        split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", names, " ")
+        for (i = 1; i <= 12; i++) months[names[i]] = sprintf("%02d", i)
+    }
     NF >= 9 && $9 ~ /^[0-9][0-9][0-9]$/ {
         timestamp = $4
         sub(/^\[/, "", timestamp)
@@ -76,7 +88,11 @@ awk -F '[[:space:]]+' '
         if ($6 !~ /^"[A-Z]+$/ || $8 !~ /^HTTP\/[0-9.]+"/) next
         path = $7
         sub(/\?.*$/, "", path)
-        printf "%s\t%s\t%s\t%s %s:00\n", $1, $9, path, date_parts[1], date_parts[2]
+        split(date_parts[1], calendar, "/")
+        if (calendar[1] !~ /^[0-9][0-9]$/ || !(calendar[2] in months) ||
+            calendar[3] !~ /^[0-9][0-9][0-9][0-9]$/) next
+        hour_key = calendar[3] "-" months[calendar[2]] "-" calendar[1] "T" date_parts[2]
+        printf "%s\t%s\t%s\t%s\t%s %s:00\n", $1, $9, path, hour_key, date_parts[1], date_parts[2]
     }
 ' "$LOG_FILE" > "$NORMALIZED_FILE"
 
@@ -94,9 +110,12 @@ TOTAL_5XX="$(awk -F '\t' '$2 ~ /^5/ {count++} END {print count+0}' "$NORMALIZED_
 awk -F '\t' '{print $3}' "$NORMALIZED_FILE" | sort | uniq -c | sort -nr > "$TEMP_DIR/top_urls.txt"
 awk -F '\t' '{print $2}' "$NORMALIZED_FILE" | sort | uniq -c | awk '{print $2 "\t" $1}' | sort -n -k1,1 > "$TEMP_DIR/statuses.tsv"
 awk -F '\t' '$2 ~ /^5/ {print $2 "\t" $3}' "$NORMALIZED_FILE" | sort | uniq -c | sort -nr > "$TEMP_DIR/errors.txt"
-awk -F '\t' '{print $4}' "$NORMALIZED_FILE" | sort | uniq -c | sort -k2,2 > "$TEMP_DIR/hours.txt"
+awk -F '\t' '
+    { counts[$4]++; labels[$4] = $5 }
+    END { for (hour in counts) printf "%s\t%d %s\n", hour, counts[hour], labels[hour] }
+' "$NORMALIZED_FILE" | sort | cut -f2- > "$TEMP_DIR/hours.txt"
 
-GENERATED_AT="$(date '+%Y-%m-%d %H:%M:%S %Z')"
+GENERATED_AT="$(date -d "@$run_time" '+%Y-%m-%d %H:%M:%S %Z')"
 LOG_LABEL="${LOG_FILE#"$ROOT_DIR"/}"
 if [[ "$LOG_LABEL" == "$LOG_FILE" ]]; then
     LOG_LABEL="$LOG_FILE"
@@ -244,6 +263,16 @@ HTML_HEAD
 } > "$HTML_FILE"
 
 chmod 644 "$REPORT_FILE" "$CSV_FILE" "$HTML_FILE"
-mv -f -- "$REPORT_FILE" "$CSV_FILE" "$HTML_FILE" "$OUTPUT_DIR/"
+history="$OUTPUT_DIR/history"
+snapshot="$history/$report_day"
+[[ ! -L "$history" && ! -L "$snapshot" ]] || { echo '报告归档路径存在符号链接。' >&2; exit 1; }
+mkdir -p -- "$snapshot" "$TEMP_DIR/snapshot"
+cp -- "$REPORT_FILE" "$CSV_FILE" "$HTML_FILE" "$TEMP_DIR/snapshot/"
+for name in report.md summary.csv index.html; do
+    mv -fT -- "$TEMP_DIR/snapshot/$name" "$snapshot/$name"
+    mv -fT -- "$TEMP_DIR/$name" "$OUTPUT_DIR/$name"
+done
 printf '分析完成。有效请求 %s，独立 IP %s，5xx 请求 %s。\n' "$TOTAL_REQUESTS" "$UNIQUE_IPS" "$TOTAL_5XX"
 printf '已在 %s 生成 report.md、summary.csv 和 index.html。\n' "$OUTPUT_DIR"
+printf '本次报告归档：%s\n' "$snapshot"
+exit "$history_rc"

@@ -33,7 +33,7 @@ while (($# > 0)); do
     shift
 done
 
-for required_command in bash awk sed grep sort curl openssl docker; do
+for required_command in bash awk sed grep sort curl openssl docker flock gzip sha256sum; do
     if ! command -v "$required_command" >/dev/null 2>&1; then
         printf '缺少依赖：%s\n' "$required_command" >&2
         exit 1
@@ -47,6 +47,10 @@ fi
 
 mkdir -p data/logs out conf var
 
+# 配置升级与首次初始化使用同一把锁，保留旧部署中的账号、口令及端口。
+exec 8>var/init.lock
+flock -x -w 30 8
+
 GENERATED_PASSWORD=0
 # 首次初始化时生成配置，重复执行时保留已有配置。
 if [[ ! -f .env ]]; then
@@ -54,7 +58,9 @@ if [[ ! -f .env ]]; then
     WEB_PASSWORD_VALUE="$(openssl rand -hex 16)"
     ENV_TEMP="$(mktemp .env.XXXXXX)"
     trap 'rm -f -- "$ENV_TEMP"' EXIT
-    sed "s/^WEB_PASSWORD=CHANGE_ME$/WEB_PASSWORD=${WEB_PASSWORD_VALUE}/" .env.example > "$ENV_TEMP"
+    DB_PASSWORD_VALUE="$(openssl rand -hex 24)"
+    sed -e "s/^WEB_PASSWORD=CHANGE_ME$/WEB_PASSWORD=${WEB_PASSWORD_VALUE}/" \
+        -e "s/^DB_PASSWORD=CHANGE_ME$/DB_PASSWORD=${DB_PASSWORD_VALUE}/" .env.example > "$ENV_TEMP"
     if ln "$ENV_TEMP" .env 2>/dev/null; then
         GENERATED_PASSWORD=1
     elif [[ ! -f .env ]]; then
@@ -65,6 +71,16 @@ if [[ ! -f .env ]]; then
     trap - EXIT
     umask 022
 fi
+
+if ! grep -q '^DB_PASSWORD=' .env; then
+    printf '\nDB_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> .env
+fi
+for setting in DB_NAME=logops DB_USER=logops 'BACKUP_SCHEDULE="30 1 * * *"'; do
+    if ! grep -q "^${setting%%=*}=" .env; then
+        printf '%s\n' "$setting" >> .env
+    fi
+done
+chmod 600 .env
 
 set -a
 # .env is generated from the project template and contains shell-compatible values.
@@ -81,6 +97,10 @@ if [[ ! "${WEB_PORT:-}" =~ ^[1-9][0-9]{0,4}$ ]] || ((WEB_PORT > 65535)); then
 fi
 if [[ ! "${CONTAINER_UID:-}" =~ ^[1-9][0-9]{0,8}$ || ! "${CONTAINER_GID:-}" =~ ^[1-9][0-9]{0,8}$ ]]; then
     printf 'CONTAINER_UID 和 CONTAINER_GID 必须为非零数字。\n' >&2
+    exit 1
+fi
+if [[ ! "$DB_NAME" =~ ^[a-z][a-z0-9_]{0,47}$ || ! "$DB_USER" =~ ^[a-z][a-z0-9_]{0,47}$ || -z "$DB_PASSWORD" || "$DB_PASSWORD" == CHANGE_ME ]]; then
+    printf '.env 需要有效的 DB_NAME、DB_USER 和 DB_PASSWORD。\n' >&2
     exit 1
 fi
 if [[ ! -f data/logs/access.log ]]; then

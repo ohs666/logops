@@ -1,4 +1,26 @@
 services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-logops}
+      POSTGRES_USER: ${DB_USER:-logops}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?请先运行 ./init.sh 生成数据库口令}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - logops-net
   web:
     build:
       context: .
@@ -42,3 +64,6 @@ services:
 networks:
   logops-net:
     driver: bridge
+
+volumes:
+  db-data:

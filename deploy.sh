@@ -34,30 +34,39 @@ fi
 set -a
 source .env
 set +a
+mkdir -p var
+exec 6>var/deploy.lock
+flock -x -w 120 6 || { echo '另一个部署任务仍在运行。' >&2; exit 1; }
 
 ROLLBACK_ACTIVE=0
 PREVIOUS_IMAGE=""
+ROLLBACK_TAG=""
 ACTIVE_STEP="验证 Compose 配置"
 rollback_after_failure() {
     local status="$?"
-    if ((status == 0)); then
-        return
-    fi
-    printf '部署失败，阶段为%s。\n' "$ACTIVE_STEP" >&2
-    if ((ROLLBACK_ACTIVE == 1)); then
-        if [[ -n "$PREVIOUS_IMAGE" ]]; then
-            if docker image tag "$PREVIOUS_IMAGE" "${LOGOPS_IMAGE:-logops-web:1.0}" &&
-               docker compose up -d --no-build --force-recreate web; then
-                printf '已恢复部署前的镜像和 web 服务。\n' >&2
+    if ((status != 0)); then
+        printf '部署失败，阶段为%s。\n' "$ACTIVE_STEP" >&2
+        if [[ -n "$ROLLBACK_TAG" ]]; then
+            if docker image tag "$ROLLBACK_TAG" "${LOGOPS_IMAGE:-logops-web:1.0}"; then
+                if ((ROLLBACK_ACTIVE == 1)); then
+                    if docker compose up -d --no-build --force-recreate --wait --wait-timeout 60 web; then
+                        printf '已恢复部署前的镜像和 web 服务。\n' >&2
+                    else
+                        printf '恢复原 web 服务失败。\n' >&2
+                    fi
+                fi
             else
-                printf '恢复原 web 服务失败。\n' >&2
+                printf '恢复原镜像标签失败。\n' >&2
             fi
-        elif docker compose down; then
-            printf '已清理本次创建的服务和网络。\n' >&2
-        else
-            printf '清理本次服务失败。\n' >&2
+        elif ((ROLLBACK_ACTIVE == 1)); then
+            if docker compose rm -sf web; then
+                printf '已清理本次创建的 web 服务。\n' >&2
+            else
+                printf '清理本次服务失败。\n' >&2
+            fi
         fi
     fi
+    if [[ -n "$ROLLBACK_TAG" ]]; then docker image rm "$ROLLBACK_TAG" >/dev/null || true; fi
 }
 trap rollback_after_failure EXIT
 
@@ -65,14 +74,20 @@ docker compose config --quiet
 PREVIOUS_CONTAINER="$(docker compose ps --status running -q web)"
 if [[ -n "$PREVIOUS_CONTAINER" ]]; then
     PREVIOUS_IMAGE="$(docker inspect --format '{{.Image}}' "$PREVIOUS_CONTAINER")"
+    # 独立标签使旧镜像在新构建替换正式标签后仍可用于回滚。
+    ROLLBACK_TAG="logops-rollback:$(date +%s%N)-$$"
+    docker image tag "$PREVIOUS_IMAGE" "$ROLLBACK_TAG"
 fi
 ACTIVE_STEP="构建镜像"
 printf '[1/4] 构建 Nginx 镜像。\n'
 docker compose build web
-ROLLBACK_ACTIVE=1
 
 ACTIVE_STEP="启动服务"
-printf '[2/4] 启动 Nginx 服务。\n'
+printf '[2/4] 启动数据库与 Nginx 服务。\n'
+docker compose up -d --wait --wait-timeout 90 db
+bash ./database.sh init
+bash ./archive.sh
+ROLLBACK_ACTIVE=1
 docker compose up -d --force-recreate web
 
 ACTIVE_STEP="等待健康检查"
@@ -108,9 +123,9 @@ curl -fsS --max-time 5 "http://127.0.0.1:$WEB_PORT/healthz" >/dev/null
 ACTIVE_STEP="生成报告并验证页面"
 printf '[4/4] 生成日志报告。\n'
 bash ./analyze.sh --log data/logs/access.log --top 10 --out out
+bash ./database.sh record
 curl -fsS --max-time 5 -u "$WEB_USER:$WEB_PASSWORD" "http://127.0.0.1:$WEB_PORT/" >/dev/null
 ROLLBACK_ACTIVE=0
-trap - EXIT
 
 printf '\n部署完成。\n'
 printf '访问地址：http://服务器公网 IP:%s/\n' "$WEB_PORT"
