@@ -73,7 +73,7 @@ curl -u "$WEB_USER:$WEB_PASSWORD" "http://127.0.0.1:$WEB_PORT/"
 
 健康检查地址 `/healthz` 不需要登录，报告页面、Markdown 和 CSV 均需要登录。
 
-部署前会检查 `.env` 中 `WEB_PORT` 对应的宿主机 TCP 端口。当前项目的 Web 容器占用该端口时可正常重建，发现其他容器或宿主机程序占用时会输出占用信息并退出。确认占用者后，可停止对应旧部署，或修改 `.env` 的 `WEB_PORT` 后重试。
+部署前会检查 `.env` 中 `WEB_PORT` 对应的宿主机 TCP 端口。当前项目的 Web 容器占用该端口时可正常重建。其他占用者会自动停止，Docker 容器通过 `docker stop` 停止，systemd 管理的服务通过 `systemctl stop` 停止，普通进程先接收 TERM，持续监听时再接收 KILL。端口释放后继续部署。终端会显示被停止的容器、服务或 PID，相关停止操作追加到 `var/port-release.log`。处理其他用户的程序或系统服务时需要相应权限，脚本会使用可用的免交互 sudo 权限。
 
 ## 日志分析
 

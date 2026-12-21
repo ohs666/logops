@@ -9,7 +9,7 @@ usage() {
 用法：./deploy.sh [--help]
 
 构建 Nginx 镜像、启动 Compose 服务、等待健康检查并生成日志报告。
-构建前检查宿主机 TCP 端口，识别本项目 Web 服务和其他占用者。
+构建前检查宿主机 TCP 端口，停止占用端口的其他容器、系统服务或普通进程。
 USAGE
 }
 
@@ -81,39 +81,7 @@ if [[ ! "$WEB_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || ((WEB_PORT > 65535)); then
     exit 2
 fi
 command -v ss >/dev/null || { printf '缺少 ss，请安装 iproute2。\n' >&2; exit 1; }
-printf '[预检查] 检查宿主机 TCP 端口 %s。\n' "$WEB_PORT"
-PORT_LISTENERS="$(ss -H -ltnp "sport = :$WEB_PORT")"
-RUNNING_CONTAINERS="$(docker ps --no-trunc -q)"
-OWN_PORT=0
-PORT_CONFLICT=0
-while IFS= read -r running_container; do
-    [[ -n "$running_container" ]] || continue
-    # 同时检查 Docker 发布记录，兼容关闭 userland-proxy 时 ss 没有监听项的情况。
-    bindings="$(docker inspect --format '{{range $target, $bindings := .NetworkSettings.Ports}}{{range $bindings}}{{printf "%s\t%s\t%s\n" $target .HostIp .HostPort}}{{end}}{{end}}' "$running_container")"
-    matching_bindings="$(awk -F '\t' -v port="$WEB_PORT" '$1 ~ /\/tcp$/ && $3 == port' <<< "$bindings")"
-    [[ -n "$matching_bindings" ]] || continue
-    if [[ "$running_container" == "$PREVIOUS_CONTAINER" ]]; then
-        OWN_PORT=1
-    else
-        container_name="$(docker inspect --format '{{.Name}}' "$running_container")"
-        printf '端口占用容器 %s（%s）。\n' "${container_name#/}" "${running_container:0:12}" >&2
-        PORT_CONFLICT=1
-    fi
-done <<< "$RUNNING_CONTAINERS"
-if [[ -n "$PORT_LISTENERS" && "$OWN_PORT" == 0 ]]; then
-    PORT_CONFLICT=1
-fi
-if ((PORT_CONFLICT)); then
-    printf '宿主机 TCP 端口 %s 已被占用。\n' "$WEB_PORT" >&2
-    if [[ -n "$PORT_LISTENERS" ]]; then printf '%s\n' "$PORT_LISTENERS" >&2; fi
-    printf '请先确认占用者，停止对应旧部署，或在 .env 修改 WEB_PORT 后重试。\n' >&2
-    exit 1
-fi
-if ((OWN_PORT)); then
-    printf '端口 %s 当前由本项目 Web 服务使用，可以正常重建。\n' "$WEB_PORT"
-else
-    printf '端口 %s 可用。\n' "$WEB_PORT"
-fi
+bash "$ROOT_DIR/tools/release_port.sh" "$WEB_PORT" "$PREVIOUS_CONTAINER"
 
 if [[ -n "$PREVIOUS_CONTAINER" ]]; then
     PREVIOUS_IMAGE="$(docker inspect --format '{{.Image}}' "$PREVIOUS_CONTAINER")"

@@ -36,15 +36,13 @@ cleanup() {
 trap cleanup EXIT
 
 make build
-# 独立容器占用端口时，在构建前退出，并保留该占用容器。
+# 独立容器占用端口时自动停止占用容器，随后完成部署。
 port_blocker="$(docker run -d -p "$WEB_PORT:80" nginx:1.28-alpine)"
-port_code=0
-./deploy.sh > var/test-port-conflict.log 2>&1 || port_code=$?
-[[ "$port_code" == 1 ]]
-grep -q "宿主机 TCP 端口 $WEB_PORT 已被占用" var/test-port-conflict.log
-if grep -q '\[1/4\]' var/test-port-conflict.log; then exit 1; fi
-[[ "$(docker inspect --format '{{.State.Running}}' "$port_blocker")" == true ]]
-docker rm -f "$port_blocker" >/dev/null
+./deploy.sh > var/test-port-release.log 2>&1
+grep -q "停止端口 $WEB_PORT 的占用容器" var/test-port-release.log
+grep -q '部署完成' var/test-port-release.log
+[[ "$(docker inspect --format '{{.State.Running}}' "$port_blocker")" == false ]]
+docker rm "$port_blocker" >/dev/null
 port_blocker=''
 make up
 [[ "$(curl -fsS "http://127.0.0.1:$WEB_PORT/healthz")" == healthy ]]
